@@ -339,3 +339,4 @@ Run static and unit checks:
 - Use a fine-grained GitHub token with only `Actions: Read and write` on this repository.
 - Rotate the cron-job.org token and WikiMasters password if either is exposed.
 - Do not publish local ignored files such as `.env`, `.venv/`, `.vscode/`, or `artifacts/`.
+- Dependabot is configured in `.github/dependabot.yml` to check `pip` and `github-actions` dependencies weekly, with vulnerability alerts and automated security updates enabled.
