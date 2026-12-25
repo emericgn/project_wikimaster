@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from scripts.sell_shitty_cards import (
 from scripts.tag_collection_cards import (
     CardRecord,
     TagClassification,
+    WikipediaClient,
     WikipediaMetadata,
     apply_confirmed_tags,
     build_candidates_by_tag,
@@ -1079,6 +1081,90 @@ class TopicClassifierTests(unittest.TestCase):
         self.assert_tag_miss("à bicrave", football_rule, football_rule_metadata)
         self.assert_tag_miss("à bicrave", tunnel, tunnel_metadata)
         self.assert_tag_miss("à bicrave", awards, awards_metadata)
+
+    def test_wikipedia_client_resolves_normalized_titles_and_redirect_chains(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "wiki_cache.json"
+            client = WikipediaClient(cache_path=cache_path, delay_ms=0, batch_size=20)
+            api_response = {
+                "query": {
+                    "normalized": [
+                        {"from": "ancolie", "to": "Ancolie"},
+                        {"from": "chaine_ponzi", "to": "Chaine ponzi"},
+                    ],
+                    "redirects": [
+                        {"from": "Ancolie", "to": "Aquilegia"},
+                        {"from": "Chaine ponzi", "to": "Pyramide de Ponzi"},
+                        {"from": "Pyramide de Ponzi", "to": "Système de Ponzi"},
+                    ],
+                    "pages": [
+                        {
+                            "pageid": 1,
+                            "title": "Aquilegia",
+                            "description": "genre de plantes",
+                            "extract": "Aquilegia est un genre de plantes.",
+                            "categories": [{"title": "Catégorie:Ranunculaceae"}],
+                        },
+                        {
+                            "pageid": 2,
+                            "title": "Système de Ponzi",
+                            "description": "escroquerie financière",
+                            "extract": "Un système de Ponzi est un montage financier frauduleux.",
+                            "categories": [{"title": "Catégorie:Escroquerie"}],
+                        },
+                        {
+                            "title": "Page Inexistante",
+                            "missing": True,
+                        },
+                    ],
+                }
+            }
+
+            with patch.object(client, "_request_query", return_value=api_response):
+                result = client.fetch_many(["ancolie", "chaine_ponzi", "Page Inexistante"])
+
+            self.assertFalse(result["ancolie"].missing)
+            self.assertEqual(result["ancolie"].title, "Aquilegia")
+            self.assertEqual(result["ancolie"].categories, ("Ranunculaceae",))
+
+            self.assertFalse(result["chaine_ponzi"].missing)
+            self.assertEqual(result["chaine_ponzi"].title, "Système de Ponzi")
+            self.assertEqual(result["chaine_ponzi"].description, "escroquerie financière")
+
+            self.assertTrue(result["Page Inexistante"].missing)
+            self.assertIn("Page Inexistante", client.cache)
+
+    def test_wikipedia_client_does_not_cache_transient_lookup_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "wiki_cache.json"
+            client = WikipediaClient(cache_path=cache_path, delay_ms=0, batch_size=20)
+
+            with patch.object(client, "_request_query", side_effect=urllib.error.URLError("temporary timeout")):
+                failed = client.fetch_many(["Ancolie"])
+
+            self.assertTrue(failed["Ancolie"].missing)
+            self.assertNotIn("Ancolie", client.cache)
+            self.assertFalse(cache_path.exists())
+
+            success_response = {
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 1,
+                            "title": "Ancolie",
+                            "description": "genre de plantes",
+                            "extract": "Ancolie est un genre de plantes.",
+                            "categories": [{"title": "Catégorie:Plante à fleurs"}],
+                        }
+                    ]
+                }
+            }
+            with patch.object(client, "_request_query", return_value=success_response):
+                recovered = client.fetch_many(["Ancolie"])
+
+            self.assertFalse(recovered["Ancolie"].missing)
+            self.assertEqual(recovered["Ancolie"].description, "genre de plantes")
+            self.assertIn("Ancolie", client.cache)
 
 
 if __name__ == "__main__":

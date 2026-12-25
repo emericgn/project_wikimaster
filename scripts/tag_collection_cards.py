@@ -2534,21 +2534,22 @@ class WikipediaClient:
             batch = missing_titles[start : start + self.batch_size]
             try:
                 fetched = self._fetch_batch(batch)
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, RuntimeError) as exc:
                 log(f"Wikipedia lookup failed for {len(batch)} title(s): {exc}")
-                fetched = {title: WikipediaMetadata(title=title, missing=True) for title in batch}
-
-            for title, metadata in fetched.items():
-                self.cache[title] = {
-                    "title": metadata.title,
-                    "description": metadata.description,
-                    "extract": metadata.extract,
-                    "categories": list(metadata.categories),
-                    "missing": metadata.missing,
-                    "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                }
-                result[title] = metadata
-            self.save_cache()
+                for title in batch:
+                    result[title] = WikipediaMetadata(title=title, missing=True)
+            else:
+                for title, metadata in fetched.items():
+                    self.cache[title] = {
+                        "title": metadata.title,
+                        "description": metadata.description,
+                        "extract": metadata.extract,
+                        "categories": list(metadata.categories),
+                        "missing": metadata.missing,
+                        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    }
+                    result[title] = metadata
+                self.save_cache()
             time.sleep(self.delay_ms / 1_000)
 
         return result
@@ -2570,16 +2571,33 @@ class WikipediaClient:
         if data.get("error") and "description" in props:
             self.description_prop_supported = False
             data = self._request_query(titles, "categories|extracts")
+        if data.get("error"):
+            raise RuntimeError(f"Wikipedia API returned error: {data['error']}")
 
-        pages = data.get("query", {}).get("pages", [])
+        query = data.get("query", {})
+        pages = query.get("pages", [])
         pages_by_title = {page.get("title", ""): page for page in pages}
+        normalized_to: dict[str, str] = {}
+        for item in query.get("normalized", []):
+            normalized_to[str(item.get("from", ""))] = str(item.get("to", ""))
         redirect_to: dict[str, str] = {}
-        for redirect in data.get("query", {}).get("redirects", []):
+        for redirect in query.get("redirects", []):
             redirect_to[str(redirect.get("from", ""))] = str(redirect.get("to", ""))
+
+        def resolve_title(requested_title: str) -> str:
+            current = normalized_to.get(requested_title, requested_title)
+            seen = {requested_title, current}
+            while current in redirect_to:
+                next_title = redirect_to[current]
+                if next_title in seen:
+                    break
+                seen.add(next_title)
+                current = next_title
+            return current
 
         result: dict[str, WikipediaMetadata] = {}
         for requested_title in titles:
-            page_title = redirect_to.get(requested_title, requested_title)
+            page_title = resolve_title(requested_title)
             page = pages_by_title.get(page_title) or pages_by_title.get(requested_title)
             if not page or page.get("missing"):
                 result[requested_title] = WikipediaMetadata(title=requested_title, missing=True)
