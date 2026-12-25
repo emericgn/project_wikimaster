@@ -20,7 +20,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Build opened cards summary
         run: python3 scripts/daily_card_summary.py --workflow open-wikimasters-packs.yml --lookback-hours 24
